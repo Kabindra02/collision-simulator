@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Neon Physics Lab v2</title>
+    <style>
+        :root {
+            --bg: #0f172a;
+            --panel: #1e293b;
+            --primary: #0ea5e9;
+            --accent: #f472b6;
+            --text: #e2e8f0;
+        }
+
+        body {
+            margin: 0;
+            background-color: var(--bg);
+            color: var(--text);
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            overflow: hidden;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            height: 100vh;
+        }
+
+        #sim-container {
+            position: relative;
+            width: 100%;
+            height: 65%;
+            background: radial-gradient(circle at center, #1e293b 0%, #0f172a 100%);
+            border-bottom: 2px solid var(--primary);
+            box-shadow: 0 0 20px rgba(14, 165, 233, 0.2);
+        }
+
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+
+        #hud {
+            position: absolute;
+            top: 20px;
+            right: 40px;
+            text-align: right;
+            pointer-events: none;
+            user-select: none;
+        }
+
+        .stat-big {
+            font-size: 4rem;
+            font-weight: 800;
+            color: var(--primary);
+            text-shadow: 0 0 15px var(--primary);
+            line-height: 1;
+        }
+
+        .stat-label {
+            font-size: 0.9rem;
+            opacity: 0.7;
+            text-transform: uppercase;
+            letter-spacing: 2px;
+            margin-top: 5px;
+        }
+
+        .controls {
+            display: flex;
+            gap: 20px;
+            padding: 25px;
+            background: var(--panel);
+            width: 90%;
+            max-width: 1000px;
+            margin-top: -30px;
+            border-radius: 12px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+            z-index: 10;
+            flex-wrap: wrap;
+            justify-content: center;
+            align-items: center;
+        }
+
+        .control-group {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            min-width: 160px;
+            position: relative;
+        }
+
+        label {
+            font-size: 0.8rem;
+            font-weight: 600;
+            color: var(--accent);
+            display: flex;
+            justify-content: space-between;
+        }
+
+        input[type="range"] {
+            width: 100%;
+            cursor: pointer;
+        }
+
+        .btn-group {
+            display: flex;
+            gap: 15px;
+            margin-left: 20px;
+        }
+
+        button {
+            background: var(--primary);
+            color: white;
+            border: none;
+            padding: 12px 24px;
+            font-weight: bold;
+            border-radius: 6px;
+            cursor: pointer;
+            transition: all 0.2s;
+            text-transform: uppercase;
+            letter-spacing: 1px;
+        }
+
+        button:hover {
+            filter: brightness(1.2);
+            box-shadow: 0 0 15px var(--primary);
+            transform: translateY(-1px);
+        }
+
+        button.secondary {
+            background: transparent;
+            border: 2px solid var(--accent);
+            color: var(--accent);
+        }
+
+        button.secondary:hover {
+            background: var(--accent);
+            color: var(--bg);
+        }
+    </style>
+</head>
+<body>
+
+    <div id="sim-container">
+        <canvas id="canvas"></canvas>
+        <div id="hud">
+            <div class="stat-big" id="collision-count">0</div>
+            <div class="stat-label">Collisions</div>
+        </div>
+    </div>
+
+    <div class="controls">
+        <div class="control-group">
+            <label>Mass 1 (Left) <span id="val-m1">1</span>kg</label>
+            <input type="range" id="m1" min="1" max="100" value="1">
+        </div>
+        <div class="control-group">
+            <label>Mass 2 (Right) <span id="val-m2">100</span>kg</label>
+            <input type="range" id="m2" min="1" max="1000" value="100">
+        </div>
+        <div class="control-group">
+            <label>Initial Velocity <span id="val-vel">-2</span></label>
+            <input type="range" id="vel" min="-10" max="-0.5" value="-2" step="0.5">
+        </div>
+        <div class="control-group">
+            <label>Time Scale <span id="val-time">1.0</span>x</label>
+            <input type="range" id="timeScale" min="0.1" max="10" value="1" step="0.1">
+        </div>
+        
+        <div class="btn-group">
+            <button onclick="restartSim()">Restart</button>
+            <button class="secondary" onclick="toggleAudio()" id="audioBtn">Sound: Off</button>
+        </div>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d');
+        let width, height;
+
+        // Audio
+        let audioCtx;
+        let audioEnabled = false;
+
+        // Simulation Vars
+        let count = 0;
+        let timeScale = 1;
+        let animationId;
+        
+        // Physics Constants
+        const SUB_STEPS = 10; // Physics runs 10x per frame for accuracy
+
+        class Block {
+            constructor(x, w, mass, vel, color) {
+                this.x = x;
+                this.w = w;
+                this.m = mass;
+                this.v = vel;
+                this.color = color;
+                this.glow = 0;
+            }
+
+            draw() {
+                // Glow Logic
+                if (this.glow > 0.1) {
+                    ctx.shadowBlur = 20 + this.glow;
+                    ctx.shadowColor = this.color;
+                    this.glow *= 0.9;
+                } else {
+                    ctx.shadowBlur = 0;
+                }
+
+                // Draw Body
+                ctx.fillStyle = this.color;
+                // Calculate Y position to sit exactly on the floor line
+                const yPos = height - 150 - this.w; 
+                ctx.fillRect(this.x, yPos, this.w, this.w);
+                
+                // Draw Text
+                ctx.shadowBlur = 0;
+                ctx.fillStyle = "white";
+                ctx.font = "bold 14px monospace";
+                ctx.textAlign = "center";
+                ctx.fillText(this.m >= 1000 ? (this.m/1000)+"k" : this.m, this.x + this.w/2, yPos + this.w/2 + 5);
+            }
+        }
+
+        let b1, b2;
+
+        function resize() {
+            width = canvas.width = canvas.parentElement.clientWidth;
+            height = canvas.height = canvas.parentElement.clientHeight;
+        }
+        window.addEventListener('resize', resize);
+        resize();
+
+        function playClack(force) {
+            if (!audioEnabled || !audioCtx) return;
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+
+            const osc = audioCtx.createOscillator();
+            const gainNode = audioCtx.createGain();
+
+            // Frequency depends on impact force
+            const pitch = 200 + Math.min(Math.abs(force) * 100, 800);
+            
+            osc.frequency.setValueAtTime(pitch, audioCtx.currentTime);
+            osc.frequency.exponentialRampToValueAtTime(100, audioCtx.currentTime + 0.08);
+
+            gainNode.gain.setValueAtTime(0.2, audioCtx.currentTime);
+            gainNode.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.08);
+
+            osc.connect(gainNode);
+            gainNode.connect(audioCtx.destination);
+            osc.start();
+            osc.stop(audioCtx.currentTime + 0.1);
+        }
+
+        function toggleAudio() {
+            if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            audioEnabled = !audioEnabled;
+            document.getElementById('audioBtn').innerText = audioEnabled ? "Sound: On" : "Sound: Off";
+        }
+
+        function init() {
+            const m1 = parseInt(document.getElementById('m1').value);
+            const m2 = parseInt(document.getElementById('m2').value);
+            const v = parseFloat(document.getElementById('vel').value);
+            timeScale = parseFloat(document.getElementById('timeScale').value);
+
+            // Calculate size based on mass (logarithmic for better visuals)
+            // Min size 40px, Max size 150px
+            const s1 = Math.min(150, Math.max(40, Math.log(m1) * 15 + 40));
+            const s2 = Math.min(150, Math.max(40, Math.log(m2) * 15 + 40));
+
+            // Setup blocks (Start positions)
+            b1 = new Block(300, s1, m1, 0, '#0ea5e9'); // Left block
+            b2 = new Block(600, s2, m2, v, '#f472b6'); // Right block
+            
+            count = 0;
+            document.getElementById('collision-count').innerText = "0";
+        }
+
+        function updatePhysics() {
+            // If Time Scale is 1, we run 10 sub-steps, each 0.1 delta time.
+            // If Time Scale is 2, we run 10 sub-steps, each 0.2 delta time.
+            const dt = timeScale / SUB_STEPS;
+
+            for (let i = 0; i < SUB_STEPS; i++) {
+                // Move
+                b1.x += b1.v * dt;
+                b2.x += b2.v * dt;
+
+                // 1. Wall Collision (Left Wall at x=0)
+                if (b1.x <= 0) {
+                    b1.x = 0; // Separation (Fix stickiness)
+                    b1.v *= -1;
+                    count++;
+                    b1.glow = 40;
+                    playClack(b1.v);
+                }
+
+                // 2. Block Collision
+                if (b1.x + b1.w >= b2.x) {
+                    // Separation (Fix stickiness)
+                    // Move them apart slightly based on overlap
+                    const overlap = (b1.x + b1.w) - b2.x;
+                    b1.x -= overlap / 2;
+                    b2.x += overlap / 2;
+
+                    // Elastic Collision Formula
+                    const v1 = b1.v;
+                    const v2 = b2.v;
+                    const m1 = b1.m;
+                    const m2 = b2.m;
+                    const totalM = m1 + m2;
+
+                    const v1Final = ((m1 - m2) * v1 + 2 * m2 * v2) / totalM;
+                    const v2Final = ((m2 - m1) * v2 + 2 * m1 * v1) / totalM;
+
+                    b1.v = v1Final;
+                    b2.v = v2Final;
+
+                    count++;
+                    b1.glow = 60;
+                    b2.glow = 60;
+                    playClack(Math.abs(v1 - v2));
+                }
+            }
+        }
+
+        function animate() {
+            // Clear
+            ctx.clearRect(0, 0, width, height);
+
+            // Draw Floor
+            ctx.beginPath();
+            ctx.strokeStyle = "#334155";
+            ctx.lineWidth = 2;
+            ctx.moveTo(0, height - 150);
+            ctx.lineTo(width, height - 150);
+            ctx.stroke();
+
+            // Draw Wall (Left)
+            ctx.fillStyle = "#334155";
+            ctx.fillRect(0, 0, 5, height);
+
+            // Physics
+            updatePhysics();
+
+            // Render
+            b1.draw();
+            b2.draw();
+
+            // HUD
+            document.getElementById('collision-count').innerText = count;
+
+            animationId = requestAnimationFrame(animate);
+        }
+
+        function restartSim() {
+            if (animationId) cancelAnimationFrame(animationId);
+            init();
+            animate();
+        }
+
+        // Event Listeners for Values
+        ['m1', 'm2', 'vel', 'timeScale'].forEach(id => {
+            document.getElementById(id).addEventListener('input', (e) => {
+                document.getElementById('val-' + id).innerText = e.target.value;
+                if (id === 'timeScale') timeScale = parseFloat(e.target.value);
+            });
+        });
+
+        // Start
+        init();
+        animate();
+
+    </script>
+</body>
+</html>
